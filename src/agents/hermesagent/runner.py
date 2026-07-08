@@ -93,7 +93,7 @@ class HermesAgentAgent(BaseAgent):
             )
             run_warmup(spec.task_id, spec.task.get("warmup", ""))
 
-            self._configure_hermes(spec.task_id, api_key, base_url)
+            self._configure_hermes(spec.task_id, spec.model, api_key, base_url)
 
             reasoning_config = self._map_thinking(spec.thinking)
             self._write_bench_runner(
@@ -247,6 +247,8 @@ class HermesAgentAgent(BaseAgent):
             "-e", f"BRAVE_API_KEY={self.brave_api_key}",
             "-e", f"OPENROUTER_API_KEY={api_key}",
             "-e", f"OPENROUTER_BASE_URL={base_url}",
+            "-e", f"OPENAI_API_KEY={api_key}",
+            "-e", f"OPENAI_BASE_URL={base_url}",
             "-e", f"no_proxy={'' if not proxy_http else os.environ.get('NO_PROXY_INNER', '')}",
         ]
         for line in extra_env.splitlines():
@@ -299,7 +301,7 @@ class HermesAgentAgent(BaseAgent):
         if r.returncode != 0:
             raise RuntimeError(f"hermes-agent workspace copy failed:\n{r.stderr}")
 
-    def _configure_hermes(self, task_id: str, api_key: str = "", base_url: str = "") -> None:
+    def _configure_hermes(self, task_id: str, model: str, api_key: str = "", base_url: str = "") -> None:
         """Configure hermes-agent inside the container with one consistent provider config."""
         hermes_yaml = (
             "tools:\n"
@@ -312,14 +314,37 @@ class HermesAgentAgent(BaseAgent):
         hermes_env = (
             f"OPENROUTER_API_KEY={api_key}\n"
             f"OPENROUTER_BASE_URL={base_url}\n"
+            f"OPENAI_API_KEY={api_key}\n"
+            f"OPENAI_BASE_URL={base_url}\n"
             f"BRAVE_API_KEY={self.brave_api_key}\n"
+        )
+        hermes_config = (
+            "model:\n"
+            "  provider: custom\n"
+            f"  default: {model}\n"
+            f"  base_url: {base_url}\n"
+            "auxiliary:\n"
+            "  vision:\n"
+            "    provider: custom\n"
+            f"    model: {model}\n"
+            f"    base_url: {base_url}\n"
+            "  compression:\n"
+            "    provider: custom\n"
+            f"    model: {model}\n"
+            f"    base_url: {base_url}\n"
+            "  web_extract:\n"
+            "    provider: custom\n"
+            f"    model: {model}\n"
+            f"    base_url: {base_url}\n"
         )
 
         with tempfile.TemporaryDirectory(prefix="hermes_config_") as tmp_dir:
             tmp_root = Path(tmp_dir)
             yaml_host = tmp_root / "hermes.yaml"
+            config_host = tmp_root / "config.yaml"
             env_host = tmp_root / ".env"
             yaml_host.write_text(hermes_yaml, encoding="utf-8")
+            config_host.write_text(hermes_config, encoding="utf-8")
             env_host.write_text(hermes_env, encoding="utf-8")
 
             r_mkdir = subprocess.run(
@@ -339,6 +364,7 @@ class HermesAgentAgent(BaseAgent):
 
             for src, dst in (
                 (yaml_host, f"{HERMES_HOME}/hermes.yaml"),
+                (config_host, f"{HERMES_HOME}/config.yaml"),
                 (env_host, f"{HERMES_HOME}/.env"),
             ):
                 copied = subprocess.run(
@@ -369,12 +395,13 @@ class HermesAgentAgent(BaseAgent):
         reasoning_config: dict | None,
     ) -> None:
         """Write the bench runner config into the container."""
+        max_iterations = int(os.environ.get("HERMES_MAX_ITERATIONS", "90"))
         config_payload = {
             "config": {
                 "model": model,
                 "api_key": api_key,
                 "base_url": base_url,
-                "max_iterations": 90,
+                "max_iterations": max_iterations,
                 "reasoning_config": reasoning_config,
             },
             "prompt": prompt,
